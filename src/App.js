@@ -1790,6 +1790,7 @@ const App = () => {
     const [currentDocumentContent, setCurrentDocumentContent] = useState(''); // Content is now HTML string
     const [currentDocumentTitle, setCurrentDocumentTitle] = useState('');
     const [currentDocumentTags, setCurrentDocumentTags] = useState([]); // State for tags of the current document
+    const [showTagInput, setShowTagInput] = useState(false); // Controls visibility of tag input field
 
     const [llmResponse, setLlmResponse] = useState('');
     const [llmLoading, setLlmLoading] = useState(false);
@@ -5494,7 +5495,130 @@ Return only the expanded text without any additional commentary.`;
         }
     };
 
+    // Helper function to format regular AI responses for better visual presentation
+    const formatAIResponse = (responseText) => {
+        if (!responseText) return '';
+        
+        // Don't format if it's already formatted (contains our header symbols)
+        if (responseText.includes('━━━') || responseText.includes('WEB SEARCH') || responseText.includes('DOCUMENT CREATION')) {
+            return responseText;
+        }
+        
+        // Add a clean header for regular AI responses
+        let formatted = `\n🤖 AI ASSISTANT RESPONSE\n`;
+        formatted += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n`;
+        formatted += responseText;
+        formatted += `\n\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
+        formatted += `💡 Ask me anything else or request web search for current information!\n`;
+        
+        return formatted;
+    };
 
+    // Helper function to format web search content for better visual presentation
+    const formatWebSearchContent = (content) => {
+        if (!content) return '';
+        
+        // Add visual structure to the content
+        let formatted = content;
+        
+        // Add bullet points to lists if they're just separated by newlines
+        const lines = formatted.split('\n');
+        let formattedLines = [];
+        let inList = false;
+        
+        for (let line of lines) {
+            const trimmed = line.trim();
+            
+            if (trimmed === '') {
+                formattedLines.push('');
+                inList = false;
+            } else if (trimmed.match(/^\d+\./)) {
+                // Numbered list item
+                formattedLines.push(`   ${trimmed}`);
+                inList = true;
+            } else if (trimmed.match(/^[•·-]/)) {
+                // Already formatted list item
+                formattedLines.push(`   ${trimmed}`);
+                inList = true;
+            } else if (inList && trimmed.length > 0 && !trimmed.match(/^[A-Z][a-z]+:/)) {
+                // Continuation of list or new item
+                formattedLines.push(`   • ${trimmed}`);
+            } else {
+                // Regular line - check if it looks like a heading
+                if (trimmed.length < 80 && trimmed.endsWith(':') && !trimmed.includes('https')) {
+                    formattedLines.push(`\n📌 ${trimmed.toUpperCase()}`);
+                } else {
+                    formattedLines.push(trimmed);
+                }
+                inList = false;
+            }
+        }
+        
+        return formattedLines.join('\n');
+    };
+
+    // Web search function using Gemini's built-in web search capabilities
+    const searchWeb = async (query, maxResults = 5) => {
+        try {
+            console.log(`🌐 Searching web with Gemini for: ${query}`);
+            
+            const apiKey = process.env.REACT_APP_GEMINI_API_KEY;
+            if (!apiKey) {
+                throw new Error('Gemini API key not found');
+            }
+            
+            const payload = {
+                contents: [{
+                    parts: [{
+                        text: `Search the web for current information about: ${query}. Please provide a comprehensive summary with the most recent and relevant information available. Include specific facts, figures, and sources when possible.`
+                    }]
+                }],
+                tools: [{
+                    google_search: {}
+                }]
+            };
+            
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
+            
+            const response = await fetch(apiUrl, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify(payload)
+            });
+            
+            if (!response.ok) {
+                throw new Error(`Gemini API returned ${response.status}: ${response.statusText}`);
+            }
+            
+            const data = await response.json();
+            
+            if (data.candidates && data.candidates[0] && data.candidates[0].content) {
+                const searchContent = data.candidates[0].content.parts[0].text;
+                
+                console.log(`✅ Web search completed with Gemini`);
+                
+                return {
+                    success: true,
+                    query: query,
+                    content: searchContent,
+                    source: "Gemini Web Search"
+                };
+            } else {
+                throw new Error('No search results returned from Gemini');
+            }
+            
+        } catch (error) {
+            console.error('Gemini web search error:', error);
+            return {
+                success: false,
+                error: error.message,
+                query: query,
+                content: null
+            };
+        }
+    };
 
     const askLlm = async (customQuestion = null, contextText = null) => {
         // Ensure question is a string
@@ -5701,6 +5825,7 @@ CAPABILITIES:
 - I MUST use appendContentToDocument function for adding content
 - I MUST use cleanUpPage function for page cleanup and reformatting requests
 - I can search through uploaded files with searchFileContent
+- I can search the web for current information using searchWeb function (powered by Gemini)
 - I provide comprehensive information using my training data
 - I suggest search terms for additional research
 
@@ -5766,6 +5891,7 @@ AVAILABLE FUNCTIONS:
 - appendContentToDocument: Use for adding content to documents
 - cleanUpPage: Use for cleaning up and reformatting page content
 - searchFileContent: Use to search uploaded files
+- searchWeb: Use to search the web for current information (powered by Gemini)
 
 Answer conversational questions directly in the chat. Only create documents when explicitly requested.${currentDocumentInfo}`
                     }]
@@ -5907,6 +6033,24 @@ Answer conversational questions directly in the chat. Only create documents when
                         },
                         required: ["cleanedHtmlContent", "improvementsSummary"]
                     }
+                },
+                {
+                    name: "searchWeb",
+                    description: "Search the web for current information using Gemini's web search capabilities. Use this when the user asks for current information, recent news, or data that might not be in your training data. This provides real-time web search results with comprehensive summaries.",
+                    parameters: {
+                        type: "OBJECT",
+                        properties: {
+                            query: {
+                                type: "STRING",
+                                description: "The search query or keywords to search for on the web"
+                            },
+                            maxResults: {
+                                type: "INTEGER",
+                                description: "Maximum number of results to return (default: 5, max: 10)"
+                            }
+                        },
+                        required: ["query"]
+                    }
                 }
             ]
         }];
@@ -5958,9 +6102,17 @@ Answer conversational questions directly in the chat. Only create documents when
                                     functionArgs.tags
                                 );
                                 if (result.success) {
-                                    responseText += `📋 Document creation pending your approval. Please review and confirm the content. `;
+                                    responseText += `\n📋 DOCUMENT CREATION READY\n`;
+                                    responseText += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
+                                    responseText += `📝 Title: "${functionArgs.title}"\n`;
+                                    responseText += `🏷️ Tags: ${functionArgs.tags ? functionArgs.tags.join(', ') : 'None'}\n\n`;
+                                    responseText += `🔍 Please review and confirm the content.\n`;
+                                    responseText += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n`;
                                 } else {
-                                    responseText += `❌ Failed to prepare document: ${result.error}. `;
+                                    responseText += `\n❌ DOCUMENT CREATION FAILED\n`;
+                                    responseText += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
+                                    responseText += `⚠️ ${result.error}\n`;
+                                    responseText += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n`;
                                 }
                             } else if (functionName === 'appendContentToDocument') {
                                 result = await appendContentToDocumentWithConfirmation(
@@ -5968,24 +6120,45 @@ Answer conversational questions directly in the chat. Only create documents when
                                     functionArgs.documentId
                                 );
                                 if (result.success) {
-                                    responseText += `📋 Content addition pending your approval. Please review and confirm the content. `;
+                                    responseText += `\n📋 CONTENT ADDITION READY\n`;
+                                    responseText += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
+                                    responseText += `📄 Target Document: ${functionArgs.documentId || 'Current document'}\n\n`;
+                                    responseText += `🔍 Please review and confirm the content addition.\n`;
+                                    responseText += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n`;
                                 } else {
-                                    responseText += `❌ Failed to prepare content: ${result.error}. `;
+                                    responseText += `\n❌ CONTENT ADDITION FAILED\n`;
+                                    responseText += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
+                                    responseText += `⚠️ ${result.error}\n`;
+                                    responseText += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n`;
                                 }
                             } else if (functionName === 'uploadAndAnalyzeFile') {
-                                responseText += `📁 File upload functionality requires user interaction. Please use the file upload button in the interface. `;
+                                responseText += `\n📁 FILE UPLOAD REQUIRED\n`;
+                                responseText += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
+                                responseText += `💡 Please use the file upload button in the interface.\n`;
+                                responseText += `🔧 File upload requires user interaction.\n`;
+                                responseText += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n`;
                             } else if (functionName === 'searchFileContent') {
                                 result = await searchFileContent(
                                     functionArgs.searchQuery,
                                     functionArgs.fileId
                                 );
                                 if (result.success) {
-                                    responseText += `🔍 Found ${result.results.length} matches in uploaded files. `;
+                                    responseText += `\n🔍 FILE SEARCH RESULTS\n`;
+                                    responseText += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
+                                    responseText += `📊 Found ${result.results.length} matches in uploaded files.\n\n`;
                                     if (result.results.length > 0) {
-                                        responseText += `Results: ${result.results.map(r => `${r.fileName}: "${r.context.substring(0, 100)}..."`).join('; ')}`;
+                                        responseText += `📋 RESULTS:\n`;
+                                        result.results.forEach((r, index) => {
+                                            responseText += `   ${index + 1}. 📄 ${r.fileName}\n`;
+                                            responseText += `      "${r.context.substring(0, 150)}..."\n\n`;
+                                        });
                                     }
+                                    responseText += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n`;
                                 } else {
-                                    responseText += `❌ Search failed: ${result.error}. `;
+                                    responseText += `\n❌ FILE SEARCH FAILED\n`;
+                                    responseText += `━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
+                                    responseText += `⚠️ ${result.error}\n`;
+                                    responseText += `━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n`;
                                 }
                             } else if (functionName === 'suggestTitleAndIcon') {
                                 // Handle AI Title & Icon Suggestions
@@ -6004,9 +6177,38 @@ Answer conversational questions directly in the chat. Only create documents when
                                     functionArgs.improvementsSummary
                                 );
                                 if (result.success) {
-                                    responseText += `✨ Page cleanup ready for your review. ${functionArgs.improvementsSummary}. Please review and confirm the changes. `;
+                                    responseText += `\n✨ PAGE CLEANUP PREPARED\n`;
+                                    responseText += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
+                                    responseText += `📝 ${functionArgs.improvementsSummary}\n\n`;
+                                    responseText += `🔍 Please review the changes and confirm to apply them.\n`;
+                                    responseText += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n`;
                                 } else {
-                                    responseText += `❌ Failed to prepare page cleanup: ${result.error}. `;
+                                    responseText += `\n❌ CLEANUP FAILED\n`;
+                                    responseText += `━━━━━━━━━━━━━━━━━━━━━━━\n`;
+                                    responseText += `⚠️ ${result.error}\n`;
+                                    responseText += `━━━━━━━━━━━━━━━━━━━━━━━\n\n`;
+                                }
+                            } else if (functionName === 'searchWeb') {
+                                result = await searchWeb(functionArgs.query, functionArgs.maxResults || 5);
+                                if (result.success && result.content) {
+                                    responseText += `\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
+                                    responseText += `🌐 WEB SEARCH RESULTS\n`;
+                                    responseText += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n`;
+                                    responseText += `🔍 QUERY: "${result.query}"\n\n`;
+                                    responseText += `📊 CURRENT INFORMATION:\n`;
+                                    responseText += `${formatWebSearchContent(result.content)}\n\n`;
+                                    responseText += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
+                                    responseText += `📡 SOURCE: ${result.source} | ⏰ ${new Date().toLocaleString()}\n`;
+                                    responseText += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n`;
+                                } else {
+                                    responseText += `\n❌ WEB SEARCH NOTICE\n`;
+                                    responseText += `━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
+                                    responseText += `🌐 Web search for "${functionArgs.query}" encountered an issue.\n`;
+                                    responseText += `📚 I'll provide information based on my training data instead.\n`;
+                                    responseText += `━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n`;
+                                    if (result.error) {
+                                        console.log(`Web search error: ${result.error}`);
+                                    }
                                 }
                             }
                             
@@ -6036,33 +6238,36 @@ Answer conversational questions directly in the chat. Only create documents when
                         
                         if (parsedResponse.answer && parsedResponse.search_terms) {
                             // Structured response received
-                            setLlmResponse(parsedResponse.answer);
+                            const formattedAnswer = formatAIResponse(parsedResponse.answer);
+                            setLlmResponse(formattedAnswer);
                             setExternalSearchSuggestions(parsedResponse.search_terms || []);
                             
-                            // Add AI response to chat history (store the answer part)
-                            const aiMessage = { role: "model", parts: [{ text: parsedResponse.answer }] };
+                            // Add AI response to chat history (store the formatted answer part)
+                            const aiMessage = { role: "model", parts: [{ text: formattedAnswer }] };
                             setChatHistory([...newChatHistory, aiMessage]);
                         } else {
                             // Fallback: treat as regular text response
-                            setLlmResponse(aiResponseText);
+                            const formattedResponse = formatAIResponse(aiResponseText);
+                            setLlmResponse(formattedResponse);
                             setExternalSearchSuggestions([]);
                             
-                            const aiMessage = { role: "model", parts: [{ text: aiResponseText }] };
+                            const aiMessage = { role: "model", parts: [{ text: formattedResponse }] };
                             setChatHistory([...newChatHistory, aiMessage]);
                         }
                     } catch (parseError) {
                         // Fallback: treat as regular text response if JSON parsing fails
                         console.log('Response not in JSON format, treating as plain text');
-                        setLlmResponse(aiResponseText);
+                        const formattedResponse = formatAIResponse(aiResponseText);
+                        setLlmResponse(formattedResponse);
                         setExternalSearchSuggestions([]);
                         
-                        const aiMessage = { role: "model", parts: [{ text: aiResponseText }] };
+                        const aiMessage = { role: "model", parts: [{ text: formattedResponse }] };
                         setChatHistory([...newChatHistory, aiMessage]);
                     }
                 }
                 
             } else {
-                const errorMsg = "⚠️ AI Response Error: I couldn't generate a response. Please try again.";
+                const errorMsg = `\n❌ AI RESPONSE ERROR\n━━━━━━━━━━━━━━━━━━━━━━━━━\n⚠️ I couldn't generate a response.\n🔄 Please try again.\n━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
                 setLlmResponse(errorMsg);
                 setExternalSearchSuggestions([]);
                 setChatHistory([...newChatHistory, { role: "model", parts: [{ text: errorMsg }] }]);
@@ -7373,21 +7578,48 @@ Answer conversational questions directly in the chat. Only create documents when
                                         </button>
                                     </span>
                                 ))}
-                                <input
-                                    type="text"
-                                    className={`flex-grow min-w-[100px] max-w-[200px] p-1.5 rounded-md text-sm
-                                        ${isDarkMode ? 'bg-gray-700 text-gray-200 placeholder-gray-400 border-gray-600' : 'bg-gray-50 text-gray-800 placeholder-gray-500 border-gray-300'}
-                                        border focus:outline-none focus:ring-1 focus:ring-blue-400`}
-                                    placeholder="Add tag"
-                                    onKeyPress={(e) => {
-                                        if (e.key === 'Enter') {
-                                            e.preventDefault(); // Prevent new line in editor
-                                            const tagsToAdd = e.target.value.split(',').map(t => t.trim()).filter(Boolean);
-                                            tagsToAdd.forEach(tag => handleAddTag(tag));
-                                            e.target.value = '';
-                                        }
-                                    }}
-                                />
+                                {!showTagInput ? (
+                                    <button
+                                        onClick={() => setShowTagInput(true)}
+                                        className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-sm font-medium
+                                            ${isDarkMode ? 'bg-gray-700 text-gray-300 hover:bg-gray-600' : 'bg-gray-200 text-gray-600 hover:bg-gray-300'}
+                                            transition-colors duration-200`}
+                                        title="Add tag"
+                                    >
+                                        <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4v16m8-8H4" />
+                                        </svg>
+                                    </button>
+                                ) : (
+                                    <input
+                                        type="text"
+                                        autoFocus
+                                        className={`flex-grow min-w-[100px] max-w-[200px] p-1.5 rounded-md text-sm
+                                            ${isDarkMode ? 'bg-gray-700 text-gray-200 placeholder-gray-400 border-gray-600' : 'bg-gray-50 text-gray-800 placeholder-gray-500 border-gray-300'}
+                                            border focus:outline-none focus:ring-1 focus:ring-blue-400`}
+                                        placeholder="Add tag"
+                                        onKeyPress={(e) => {
+                                            if (e.key === 'Enter') {
+                                                e.preventDefault(); // Prevent new line in editor
+                                                const tagsToAdd = e.target.value.split(',').map(t => t.trim()).filter(Boolean);
+                                                tagsToAdd.forEach(tag => handleAddTag(tag));
+                                                e.target.value = '';
+                                                setShowTagInput(false);
+                                            }
+                                        }}
+                                        onBlur={(e) => {
+                                            // Only hide if the input is empty
+                                            if (!e.target.value.trim()) {
+                                                setShowTagInput(false);
+                                            }
+                                        }}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Escape') {
+                                                setShowTagInput(false);
+                                            }
+                                        }}
+                                    />
+                                )}
 
                                 {/* AI Tag Suggestions Display */}
                                 {aiTagSuggestions.length > 0 && (
