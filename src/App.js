@@ -5504,12 +5504,9 @@ Return only the expanded text without any additional commentary.`;
             return responseText;
         }
         
-        // Add a clean header for regular AI responses
-        let formatted = `\n🤖 AI ASSISTANT RESPONSE\n`;
-        formatted += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n`;
-        formatted += responseText;
-        formatted += `\n\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
-        formatted += `💡 Ask me anything else or request web search for current information!\n`;
+        // Add just the response content with a simple footer
+        let formatted = `\n${responseText}`;
+        formatted += `\n\n💡 Ask me anything else or request web search for current information!\n`;
         
         return formatted;
     };
@@ -5566,11 +5563,39 @@ Return only the expanded text without any additional commentary.`;
             if (!apiKey) {
                 throw new Error('Gemini API key not found');
             }
+
+            // Get current document context for the search
+            let currentPageContext = '';
+            if (currentDocumentId && documents.length > 0) {
+                const currentDoc = documents.find(doc => doc.id === currentDocumentId);
+                if (currentDoc) {
+                    let currentContent = '';
+                    if (currentDoc.content) {
+                        try {
+                            const parsed = JSON.parse(currentDoc.content);
+                            if (parsed.blocks) {
+                                currentContent = convertEditorToPlainText(parsed);
+                            } else {
+                                currentContent = convertHtmlToPlainText(currentDoc.content);
+                            }
+                        } catch (e) {
+                            currentContent = convertHtmlToPlainText(currentDoc.content);
+                        }
+                    }
+                    if (currentContent.trim()) {
+                        currentPageContext = `\n\nCONTEXT FROM CURRENTLY OPEN PAGE:
+Title: ${currentDoc.title || 'Untitled'}
+Content: ${currentContent.substring(0, 1000)}${currentContent.length > 1000 ? '...' : ''}
+
+Use this context to provide more relevant and personalized search results.`;
+                    }
+                }
+            }
             
             const payload = {
                 contents: [{
                     parts: [{
-                        text: `Search the web for current information about: ${query}. Please provide a comprehensive summary with the most recent and relevant information available. Include specific facts, figures, and sources when possible.`
+                        text: `Search the web for current information about: ${query}. Please provide a comprehensive summary with the most recent and relevant information available. Include specific facts, figures, and sources when possible.${currentPageContext}`
                     }]
                 }],
                 tools: [{
